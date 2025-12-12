@@ -249,3 +249,34 @@ Resources:
       AlarmActions:
         - !Ref AlarmNotificationTopic
       TreatMissingData: missing
+
+Outputs:
+  # SNS トピック ARN
+  AlarmNotificationTopicArn:
+    Description: CloudWatch アラーム通知先 SNS トピックの ARN
+    Value: !Ref AlarmNotificationTopic
+
+  # EC2 ステータスチェックアラーム ARN
+  Ec2StatusCheckFailedAlarmArn:
+    Description: EC2 ステータスチェック失敗アラームの ARN
+    Value: !Sub arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:${Ec2StatusCheckFailedAlarm}
+
+  # EC2 高負荷CPUアラーム ARN
+  Ec2HighCpuAlarmArn:
+    Description: EC2 高負荷CPUアラームの ARN
+    Value: !Sub arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:${Ec2HighCpuAlarm}
+
+  # ALB UnhealthyHost アラーム ARN
+  AlbUnhealthyHostAlarmArn:
+    Description: ALB ターゲット UnHealthyHostCount アラームの ARN
+    Value: !Sub arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:${AwsStudyAlbUnhealthyHostAlarm}
+
+  # ALB 5xx アラーム ARN
+  Alb5xxErrorAlarmArn:
+    Description: ALB 5xx エラー増加アラームの ARN
+    Value: !Sub arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:${Alb5xxErrorAlarm}
+
+  # RDS ストレージ空き容量アラーム ARN
+  RdsLowStorageAlarmArn:
+    Description: RDS ストレージ空き容量不足アラームの ARN
+    Value: !Sub arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:${RdsLowStorageAlarm}

@@ -11,6 +11,10 @@ Parameters:
     Type: String
     Description: ARN of the SSM SecureString parameter containing the RDS master password
 
+  SsmKmsKeyArn:
+          Type: String
+          Description: ARN of the KMS key used for SSM SecureString parameters
+ 
 Resources:
   CloudFormationExecutionRole:
     Type: AWS::IAM::Role
@@ -194,7 +198,7 @@ Resources:
             - Sid: KmsDecryptViaSsm
               Effect: Allow
               Action: kms:Decrypt
-              Resource: "*"
+              Resource: !Ref SsmKmsKeyArn
               Condition:
                 StringEquals:
                   kms:ViaService: !Sub ssm.${AWS::Region}.amazonaws.com
