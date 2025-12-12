@@ -1,0 +1,282 @@
+AWSTemplateFormatVersion: 2010-09-09
+Description: Aws-Study-ApplicationLayer
+
+Parameters:
+  DBMasterUsername:
+    Type: String
+    Default: admin
+    Description: Master username for the RDS instance
+
+  AMI:
+    Type: AWS::EC2::Image::Id
+    Description: AMI ID for the EC2 instance
+
+  KeyName:
+    Type: AWS::EC2::KeyPair::KeyName
+    Description: EC2 key pair name
+
+  AlarmEmail:
+    Type: String
+    Description: Alarm 通知を受け取るメールアドレス
+
+Resources:
+  
+  # Application Load Balancer
+  AwsStudyApplicationLoadBalancer:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Name: AwsStudyALB
+      Subnets:
+        - !ImportValue AwsStudyPublicSubnet1aId
+        - !ImportValue AwsStudyPublicSubnet1cId
+      SecurityGroups:
+        - !ImportValue AwsStudyAlbSecurityGroupId
+      Scheme: internet-facing
+      Type: application
+      Tags:
+        - Key: Name
+          Value: AwsStudyALB
+        - Key: Project
+          Value: AwsStudy
+  
+  # ALB Listener
+  AwsStudyAlbListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref AwsStudyApplicationLoadBalancer
+      Port: 80
+      Protocol: HTTP
+      DefaultActions:
+        - Type: forward
+          TargetGroupArn: !Ref AwsStudyAlbTargetGroup   
+  
+  # Target Group
+  AwsStudyAlbTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: AwsStudyTargetGroup
+      Protocol: HTTP
+      Port: 8080
+      VpcId: !ImportValue AwsStudyVpcId
+      TargetType: instance
+      HealthCheckProtocol: HTTP
+      HealthCheckPath: /
+      HealthCheckIntervalSeconds: 30
+      HealthyThresholdCount: 3
+      UnhealthyThresholdCount: 3
+      Matcher:
+        HttpCode: 200
+      Targets:
+        - Id: !Ref AwsStudyEc2Instance
+          Port: 8080
+      Tags:
+        - Key: Name
+          Value: AwsStudyTargetGroup
+        - Key: Project
+          Value: AwsStudy
+  
+  # EC2 Instance
+  AwsStudyEc2Instance:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref AMI
+      InstanceType: t3.micro
+      KeyName: !Ref KeyName
+      NetworkInterfaces:
+        - DeviceIndex: 0
+          AssociatePublicIpAddress: true
+          SubnetId: !ImportValue AwsStudyPublicSubnet1aId
+          GroupSet:
+            - !ImportValue AwsStudyEc2SecurityGroupId
+          DeleteOnTermination: true
+      Tags:
+        - Key: Name
+          Value: AwsStudyEC2
+        - Key: Project
+          Value: AwsStudy
+
+  # RDS Instance (MySQL)
+  AwsStudyRdsInstance:
+    Type: AWS::RDS::DBInstance
+    DeletionPolicy: Snapshot
+    UpdateReplacePolicy: Snapshot
+    Properties:
+      DBInstanceIdentifier: aws-study-db
+      DBName: awsstudy
+      AllocatedStorage: 20
+      DBInstanceClass: db.t3.micro
+      Engine: mysql
+      MasterUsername: !Ref DBMasterUsername
+      MasterUserPassword: '{{resolve:ssm-secure:/rds/master/password}}'
+      DBSubnetGroupName: !Ref AwsStudyRdsSubnetGroup
+      VPCSecurityGroups:
+        - !ImportValue AwsStudyRdsSecurityGroupId
+      BackupRetentionPeriod: 7
+      PubliclyAccessible: false
+      MultiAZ: false
+      Tags:
+        - Key: Name
+          Value: AwsStudyRDS
+        - Key: Project
+          Value: AwsStudy
+
+  # RDS Subnet Group
+  AwsStudyRdsSubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupDescription: Subnets for AwsStudy RDS
+      SubnetIds:
+        - !ImportValue AwsStudyPrivateSubnet1aId
+        - !ImportValue AwsStudyPrivateSubnet1cId
+      DBSubnetGroupName: AwsStudyDbSubnetGroup
+      Tags:
+        - Key: Name
+          Value: AwsStudyDbSubnetGroup
+        - Key: Project
+          Value: AwsStudy
+
+  # SNS トピック（メール通知用）
+  AlarmNotificationTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub "${AWS::StackName}-AlarmTopic"
+      Subscription:
+        - Protocol: email
+          Endpoint: !Ref AlarmEmail   # デプロイ時に指定するメールアドレス
+
+  # EC2ステータスチェック
+  Ec2StatusCheckFailedAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-Ec2StatusCheckFailed"
+      AlarmDescription: "EC2 インスタンスのステータスチェック（システム/インスタンス）が失敗した場合に通知。"
+      Namespace: AWS/EC2
+      MetricName: StatusCheckFailed
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      Dimensions:
+        - Name: InstanceId
+          Value: !Ref AwsStudyEc2Instance
+      AlarmActions:
+        - !Ref AlarmNotificationTopic
+      TreatMissingData: ignore
+
+  # EC2 アラーム：CPU 高負荷
+  Ec2HighCpuAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-Ec2HighCpu"
+      AlarmDescription: "EC2 インスタンスの CPUUtilization が 80% を 15 分間超えた場合に通知。"
+      Namespace: AWS/EC2
+      MetricName: CPUUtilization
+      Statistic: Average
+      Period: 300
+      EvaluationPeriods: 3
+      Threshold: 80
+      ComparisonOperator: GreaterThanThreshold
+      Dimensions:
+        - Name: InstanceId
+          Value: !Ref AwsStudyEc2Instance
+      AlarmActions:
+        - !Ref AlarmNotificationTopic
+      TreatMissingData: missing
+
+  # ALB ターゲットのヘルスチェック用アラーム
+  AwsStudyAlbUnhealthyHostAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-AlbUnhealthyHost"
+      AlarmDescription: "ALB ターゲットグループで UnHealthyHostCount が一定時間 1 以上のときに通知するアラーム。ヘルスチェック回復時は OK 通知も送信。"
+      Namespace: AWS/ApplicationELB
+      MetricName: UnHealthyHostCount
+      Statistic: Maximum
+      Period: 60                # 60秒ごとに評価
+      EvaluationPeriods: 3      # 3回連続でしきい値超えたら ALARM
+      DatapointsToAlarm: 2      # 3データのうち2回以上NGで ALARM
+      Threshold: 0              # 0より大きければNG
+      ComparisonOperator: GreaterThanThreshold
+      Dimensions:
+        - Name: LoadBalancer
+          Value: !GetAtt AwsStudyApplicationLoadBalancer.LoadBalancerFullName
+        - Name: TargetGroup
+          Value: !GetAtt AwsStudyAlbTargetGroup.TargetGroupFullName
+      TreatMissingData: notBreaching   
+      AlarmActions:
+        - !Ref AlarmNotificationTopic  
+      OKActions:
+        - !Ref AlarmNotificationTopic  
+
+  # ALB アラーム：5xx エラー増加
+  Alb5xxErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-Alb5xxHigh"
+      AlarmDescription: "ALB の ELB 5xx エラーが 5 分間で 10 回以上発生した場合に通知。"
+      Namespace: AWS/ApplicationELB
+      MetricName: HTTPCode_ELB_5XX_Count
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 10
+      ComparisonOperator: GreaterThanThreshold
+      Dimensions:
+        - Name: LoadBalancer
+          Value: !GetAtt AwsStudyApplicationLoadBalancer.LoadBalancerFullName
+      AlarmActions:
+        - !Ref AlarmNotificationTopic
+      TreatMissingData: missing
+
+  
+  #  RDS アラーム：ストレージ空き容量不足
+  RdsLowStorageAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-RdsLowStorage"
+      AlarmDescription: "RDS の FreeStorageSpace が 5GB 未満になった場合に通知。"
+      Namespace: AWS/RDS
+      MetricName: FreeStorageSpace
+      Statistic: Average
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 5368709120
+      ComparisonOperator: LessThanThreshold
+      Dimensions:
+        - Name: DBInstanceIdentifier
+          Value: !Ref AwsStudyRdsInstance
+      AlarmActions:
+        - !Ref AlarmNotificationTopic
+      TreatMissingData: missing
+
+Outputs:
+  # SNS トピック ARN
+  AlarmNotificationTopicArn:
+    Description: CloudWatch アラーム通知先 SNS トピックの ARN
+    Value: !Ref AlarmNotificationTopic
+
+  # EC2 ステータスチェックアラーム ARN
+  Ec2StatusCheckFailedAlarmArn:
+    Description: EC2 ステータスチェック失敗アラームの ARN
+    Value: !Sub arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:${Ec2StatusCheckFailedAlarm}
+
+  # EC2 高負荷CPUアラーム ARN
+  Ec2HighCpuAlarmArn:
+    Description: EC2 高負荷CPUアラームの ARN
+    Value: !Sub arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:${Ec2HighCpuAlarm}
+
+  # ALB UnhealthyHost アラーム ARN
+  AlbUnhealthyHostAlarmArn:
+    Description: ALB ターゲット UnHealthyHostCount アラームの ARN
+    Value: !Sub arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:${AwsStudyAlbUnhealthyHostAlarm}
+
+  # ALB 5xx アラーム ARN
+  Alb5xxErrorAlarmArn:
+    Description: ALB 5xx エラー増加アラームの ARN
+    Value: !Sub arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:${Alb5xxErrorAlarm}
+
+  # RDS ストレージ空き容量アラーム ARN
+  RdsLowStorageAlarmArn:
+    Description: RDS ストレージ空き容量不足アラームの ARN
+    Value: !Sub arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:${RdsLowStorageAlarm}
